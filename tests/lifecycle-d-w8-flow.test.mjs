@@ -164,3 +164,70 @@ test("(18) every tool a step's text names is one the flow can reach", () => {
     assert.ok(PASSTHROUGH_TOOLS.includes(comp.data?.tool), `${comp.id} calls ${comp.data?.tool}, which the passthrough does not serve`);
   }
 });
+
+// The step's tool offer (cinatra-ai/cinatra#6431). A model step that declares no tool list is offered
+// the whole toolbox at run time. The research step names its tools by the built-in kind the run's
+// filter matches: web_search for the search, shell for the skill (container_skills on a provider that
+// delivers skills as container skills).
+const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+// The run's built-in tool kinds a list may name (STEP_BUILTIN_TOOL_TYPES in the application).
+const BUILTIN_KINDS = ["shell", "container_skills", "web_search", "sandbox_execution"];
+// The kinds that deliver a skill: the skill shell, and the container skills of a provider that takes them.
+const SKILL_KINDS = ["shell", "container_skills"];
+const TEMPLATE = /\{\{[\s\S]*?\}\}|\{#[\s\S]*?#\}/g;
+const SNAKE_NAME = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
+const CALLED_NAME = /\b([A-Za-z_][A-Za-z0-9_]*)\(/g;
+const stringsOf = (v, out = []) => {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) stringsOf(x, out);
+  else if (v && typeof v === "object") for (const x of Object.values(v)) stringsOf(x, out);
+  return out;
+};
+// The tool-shaped names in a step's call data (template slots left out), and the toolboxes it attaches.
+const namesIn = (step) => {
+  const names = new Set();
+  for (const raw of stringsOf(step.data ?? {})) {
+    const text = raw.replace(TEMPLATE, " ");
+    for (const m of text.matchAll(SNAKE_NAME)) names.add(m[0]);
+    for (const m of text.matchAll(CALLED_NAME)) names.add(m[1]);
+  }
+  for (const id of step.data?.toolbox_ids ?? []) names.add(id);
+  if (typeof step.data?.tool === "string") names.add(step.data.tool);
+  return [...names];
+};
+const readsASkill = (pkg.cinatra.dependencies ?? []).some((d) => d.kind === "skill");
+
+test("every model step declares the tools it may use, in the form the run reads, and the list is exactly the tools its text names plus the skill kinds of its skill edge (red: a model step with no list, a list that holds a tool its text does not name or misses one it names or the skill kinds, a duplicate, a blank, a name with a space or a capital)", () => {
+  const modelSteps = Object.entries(refs).filter(
+    ([, c]) => c.component_type === "ApiNode" && String(c.url ?? "").endsWith(LLM_BRIDGE),
+  );
+  assert.deepEqual(modelSteps.map(([id]) => id), ["research"]);
+  for (const [id, step] of modelSteps) {
+    const cinatra = step.metadata?.cinatra ?? {};
+    assert.ok(Object.hasOwn(cinatra, "tools"), `${id} declares metadata.cinatra.tools`);
+    const list = cinatra.tools;
+    assert.ok(Array.isArray(list), `${id}: the list is a list`);
+    for (const name of list) {
+      assert.equal(typeof name, "string", `${id}: an entry is text`);
+      assert.notEqual(name.trim(), "", `${id}: an entry is not blank`);
+      assert.ok(!/\s/.test(name), `${id}: ${name} holds no space`);
+      assert.equal(name, name.toLowerCase(), `${id}: ${name} is lower case`);
+    }
+    assert.equal(new Set(list).size, list.length, `${id}: no name twice`);
+    const wanted = [...namesIn(step), ...(readsASkill ? SKILL_KINDS : [])];
+    assert.deepEqual([...list].sort(), [...new Set(wanted)].sort(), `${id}: the list is exactly the tools it uses`);
+  }
+});
+
+test("the research step names its tools by the kinds the run's filter matches: the search as web_search, the skill as shell and container_skills, and no other tool", () => {
+  const research = refs.research;
+  assert.deepEqual(research.metadata.cinatra.tools, ["shell", "container_skills", "web_search"]);
+  for (const name of research.metadata.cinatra.tools) {
+    assert.ok(BUILTIN_KINDS.includes(name), `${name} is a built-in kind of the run`);
+  }
+  assert.ok(!research.metadata.cinatra.tools.includes("skill_file_read"), "the model-facing name does not select the skill shell");
+  assert.deepEqual(research.data.toolbox_ids, ["web_search"]);
+  assert.ok(readsASkill, "the package declares the skill edge the step reads");
+  assert.deepEqual(pkg.cinatra.consumes, []);
+  assert.deepEqual(pkg.cinatra.toolAccess, []);
+});
