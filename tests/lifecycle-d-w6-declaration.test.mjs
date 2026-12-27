@@ -71,6 +71,7 @@ test("6c — the agent declares the rows kind it READS", () => {
   const edge = artifactDependencies.find((d) => d.packageName === JSON_BASE);
   assert.ok(edge, "no artifact dependency on " + JSON_BASE);
   assert.equal(edge.requirement, "required");
+  assert.equal(edge.edgeType, "runtime");
   assert.equal(edge.kind, "artifact");
 });
 
